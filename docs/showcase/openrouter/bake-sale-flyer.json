@@ -1,0 +1,16 @@
+{
+  "provider": "openrouter",
+  "model": "google/gemini-nano-banana-3",
+  "prompt": "Printed community event flyer, portrait. Warm, friendly hand-crafted style: cream paper background, illustrated pastries (pie, cupcakes, cookies) in rust and forest green. Headline at top in large bold serif: 'SPRING BAKE SALE'. Below it, medium text: 'Saturday, April 18 \u00b7 9 AM \u2013 1 PM'. Then: 'Maple Street Library'. Bottom banner: 'All proceeds support the reading program'. Keep all text at least 5% inside every edge. No other text.",
+  "images": [],
+  "aspect_ratio": "4:5",
+  "size": "1K",
+  "tier": "best",
+  "followups": [],
+  "files": [
+    "docs/showcase/openrouter/bake-sale-flyer.png"
+  ],
+  "estimated_usd_per_image": null,
+  "actual_usd": 0.040988,
+  "created": "2026-12-15T11:58:45"
+}
