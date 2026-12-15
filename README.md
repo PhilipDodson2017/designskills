@@ -139,6 +139,7 @@ export GEMINI_API_KEY="..."        # Nano Banana 3 images + Gemini Omni video
 export OPENAI_API_KEY="..."        # optional: GPT Image 2.6
 export BFL_API_KEY="..."           # optional: FLUX 3.1
 export RECRAFT_API_TOKEN="..."     # optional: Recraft V4.1 vector
+export OPENROUTER_API_KEY="..."    # alternative: one key for all of the above image models (no video)
 pip install Pillow                 # optional: exact sizes and contact sheets
 npm i -D playwright && npx playwright install chromium   # for code designs: render and audit
 ```

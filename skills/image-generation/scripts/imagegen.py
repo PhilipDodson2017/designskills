@@ -7,6 +7,8 @@ Providers (pick with --provider, or let `auto` choose from the job and the keys 
   openai   GPT Image 2.6 Sunburst / Flare, 2.5      OPENAI_API_KEY
   flux     FLUX 3.1 Image, FLUX 3 Image             BFL_API_KEY
   recraft  Recraft V4.1 raster and true vector SVG  RECRAFT_API_TOKEN
+  openrouter  any image model on OpenRouter (Gemini, GPT Image, FLUX, Recraft, Seedream...)
+              with one key; no --svg/--upscale/--mask   OPENROUTER_API_KEY
 
 No SDKs: plain HTTPS from the standard library. Pillow is only needed for --resize, contact
 sheets and format conversion (pip install Pillow).
@@ -21,6 +23,7 @@ Examples:
   imagegen.py --prompt "..." --transparent --output icon.png # real alpha channel
   imagegen.py --image draft.png --upscale --size 4K --output final.png
   imagegen.py --prompt "..." --output v1.png --then "Make the headline larger" --then "Warmer background"
+  imagegen.py --provider openrouter --model openai/gpt-image-2.6-sunburst --prompt "..." --output a.png
   imagegen.py --prompt "..." --dry-run                        # show the request, send nothing
   imagegen.py --list-models
 
@@ -51,13 +54,14 @@ ASPECT_RATIOS = [
 SIZES = ["512", "1K", "2K", "4K", "8K"]
 MAX_INPUT_IMAGES = 16
 TIERS = ["draft", "standard", "best"]
-PROVIDERS = ["gemini", "openai", "flux", "recraft"]
+PROVIDERS = ["gemini", "openai", "flux", "recraft", "openrouter"]
 
 KEY_ENV = {
     "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "openai": ("OPENAI_API_KEY",),
     "flux": ("BFL_API_KEY",),
     "recraft": ("RECRAFT_API_TOKEN", "RECRAFT_API_KEY"),
+    "openrouter": ("OPENROUTER_API_KEY",),
 }
 
 DEFAULT_MODELS = {
@@ -67,6 +71,8 @@ DEFAULT_MODELS = {
                "best": "gpt-image-2.6-sunburst"},
     "flux": {"draft": "flux-3.1-image", "standard": "flux-3.1-image", "best": "flux-3.1-image"},
     "recraft": {"draft": "recraftv4_1_flash_v2", "standard": "recraftv4_1", "best": "recraftv4_1_pro"},
+    "openrouter": {"draft": "google/gemini-3.1-flash-lite-image", "standard": "google/gemini-nano-banana-2.1",
+                   "best": "google/gemini-nano-banana-3"},
 }
 
 GEMINI_ALL = ASPECT_RATIOS
@@ -87,7 +93,15 @@ OPENAI_MODELS = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5
 FLUX_MODELS = ["flux-3.1-image", "flux-3-image"]
 RECRAFT_MODELS = ["recraftv4_1", "recraftv4_1_pro", "recraftv4_1_flash_v2", "recraftv4_1_utility",
                   "recraftv4_1_vector", "recraftv4", "recraftv4_pro"]
-KNOWN_MODELS = list(GEMINI_MODELS) + OPENAI_MODELS + FLUX_MODELS + RECRAFT_MODELS
+# OpenRouter ids are "<author>/<model>"; any id from GET /api/v1/images/models works with --model.
+# These are the ones the script and skills name.
+OPENROUTER_MODELS = ["google/gemini-nano-banana-3", "google/gemini-nano-banana-2.1",
+                     "google/gemini-3.1-flash-lite-image", "google/gemini-3-pro-image",
+                     "openai/gpt-image-2.6-sunburst", "openai/gpt-image-2.6-flare", "openai/gpt-image-2.5-sunburst",
+                     "black-forest-labs/flux-3-1-image", "recraft/recraft-v4.1", "recraft/recraft-v4.1-vector"]
+OPENROUTER_VECTOR = "recraft/recraft-v4.1-vector"
+OPENROUTER_TRANSPARENT = "openai/gpt-image-2.5-sunburst"
+KNOWN_MODELS = list(GEMINI_MODELS) + OPENAI_MODELS + FLUX_MODELS + RECRAFT_MODELS + OPENROUTER_MODELS
 
 FLUX_RATIOS = ["21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7",
                "2:3", "9:16", "1:2", "9:21"]
@@ -111,6 +125,7 @@ GEMINI_API_REVISION = "2026-05-20"
 OPENAI_BASE = "https://api.openai.com/v1"
 FLUX_BASE = "https://api.bfl.ai/v1"
 RECRAFT_BASE = "https://external.api.recraft.ai/v1"
+OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 TIMEOUT = 300
 
 
@@ -251,11 +266,12 @@ class Output:
 
 
 class Result:
-    def __init__(self, outputs=(), text="", state=None, request=None):
+    def __init__(self, outputs=(), text="", state=None, request=None, cost=None):
         self.outputs = list(outputs)
         self.text = text
         self.state = state  # provider-specific, used for --then
         self.request = request
+        self.cost = cost  # billed USD when the provider reports it (OpenRouter)
 
 
 def choose_provider(job, env=None):
@@ -268,9 +284,10 @@ def choose_provider(job, env=None):
         names = ", ".join(KEY_ENV[p][0] for p in PROVIDERS)
         raise GenError(f"no image API key found; set one of {names}")
     if job.vector:
-        if "recraft" in have:
-            return "recraft"
-        raise GenError("--vector (true vector paths) needs RECRAFT_API_TOKEN; with only a Gemini key, "
+        for p in ("recraft", "openrouter"):
+            if p in have:
+                return p
+        raise GenError("--vector (true vector paths) needs RECRAFT_API_TOKEN or OPENROUTER_API_KEY; with only a Gemini key, "
                        "use --svg for a layered SVG with editable text")
     if job.svg or job.upscale:
         if "gemini" in have:
@@ -282,10 +299,10 @@ def choose_provider(job, env=None):
                 return p
         raise GenError("--mask needs OPENAI_API_KEY or BFL_API_KEY (Gemini edits are prompt-only)")
     if job.transparent:
-        for p in ("gemini", "openai"):
+        for p in ("gemini", "openai", "openrouter"):
             if p in have:
                 return p
-        raise GenError("--transparent needs GEMINI_API_KEY or OPENAI_API_KEY")
+        raise GenError("--transparent needs GEMINI_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY")
     if job.images:
         have = [p for p in have if p != "recraft"] or have
     return have[0]
@@ -300,6 +317,10 @@ def resolve_model(job, provider):
         return "recraftv4_1_vector"
     if provider == "openai" and job.transparent:
         return "gpt-image-2.5-sunburst"  # documented transparent support
+    if provider == "openrouter" and job.vector:
+        return OPENROUTER_VECTOR
+    if provider == "openrouter" and job.transparent:
+        return OPENROUTER_TRANSPARENT
     return DEFAULT_MODELS[provider][job.tier]
 
 
@@ -639,6 +660,62 @@ def recraft_generate(job, model, key, dry_run=False):
 
 
 # --------------------------------------------------------------------------------------------
+# OpenRouter (one key, many providers' models, via the Images API)
+# --------------------------------------------------------------------------------------------
+
+def openrouter_request(job, model, n=1):
+    body = {"model": model, "prompt": with_colors(job.prompt, job.colors)}
+    is_openai = model.startswith("openai/")
+    if is_openai and job.size:
+        # GPT Image ignores `resolution` and rejects pixels combined with aspect_ratio: send pixels only
+        body["size"] = openai_size(model.split("/", 1)[1], job.aspect_ratio, job.size)
+    else:
+        if job.aspect_ratio:
+            body["aspect_ratio"] = job.aspect_ratio
+        if job.size:
+            body["resolution"] = job.size
+    if job.quality:
+        body["quality"] = job.quality
+    elif is_openai:
+        body["quality"] = {"draft": "low", "standard": "medium", "best": "high"}[job.tier]
+    if n > 1:
+        body["n"] = n
+    if job.transparent:
+        body["background"] = "transparent"
+        body["output_format"] = "png"
+    if job.vector:
+        body["output_format"] = "svg"
+    if job.images:
+        body["input_references"] = [{"type": "image_url", "image_url": {"url": data_url(p)}} for p in job.images]
+    return f"{OPENROUTER_BASE}/images", body
+
+
+def openrouter_generate(job, model, key, n=1, dry_run=False):
+    if job.svg or job.upscale:
+        raise GenError("--svg/--upscale are not available through openrouter; use --provider gemini")
+    if job.mask:
+        raise GenError("--mask is not available through openrouter; use --provider openai or flux")
+    url, body = openrouter_request(job, model, n)
+    if dry_run:
+        return Result(request={"url": url, "body": redact(body)})
+    resp = http("POST", url, {"Authorization": f"Bearer {key}"}, body, retries=0)  # billable: send once
+    outputs = []
+    for item in resp.get("data") or []:
+        if item.get("b64_json"):
+            data = base64.b64decode(item["b64_json"])
+        elif item.get("url"):
+            data = http("GET", item["url"], raw=True)  # signed URL, expires in 24 hours
+        else:
+            continue
+        out = Output(data, item.get("media_type"))
+        if out.mime == "image/svg+xml":
+            out.role = "svg"
+        outputs.append(out)
+    cost = (resp.get("usage") or {}).get("cost")
+    return Result(outputs, "" if outputs else json.dumps(resp)[:1000], cost=cost)
+
+
+# --------------------------------------------------------------------------------------------
 # Running jobs and saving files
 # --------------------------------------------------------------------------------------------
 
@@ -657,6 +734,8 @@ def generate(job, provider, model, key, state=None, followup=False, n=1, dry_run
         return flux_generate(job, model, key, dry_run=dry_run)
     if provider == "recraft":
         return recraft_generate(job, model, key, dry_run=dry_run)
+    if provider == "openrouter":
+        return openrouter_generate(job, model, key, n=n, dry_run=dry_run)
     raise GenError(f"unknown provider {provider}")
 
 
@@ -824,6 +903,7 @@ def run(job, output, variants=1, followups=(), followup_outputs=(), resize=None,
 
     ok = True
     written = []
+    billed = []
     if variants > 1:
         paths = [numbered(output, i) for i in range(1, variants + 1)]
         if provider == "openai":
@@ -840,6 +920,7 @@ def run(job, output, variants=1, followups=(), followup_outputs=(), resize=None,
                     except GenError as e:
                         results.append(Result([], str(e)))
         for path, result in zip(paths, results):
+            billed.append(result.cost)
             files = write_result(result, path, resize)
             if not files:
                 report_failure(path, result)
@@ -851,6 +932,7 @@ def run(job, output, variants=1, followups=(), followup_outputs=(), resize=None,
             written.append(sheet)
     else:
         result = generate(job, provider, model, key)
+        billed.append(result.cost)
         files = write_result(result, output, resize)
         if not files:
             report_failure(output, result)
@@ -862,9 +944,10 @@ def run(job, output, variants=1, followups=(), followup_outputs=(), resize=None,
             if provider == "gemini":
                 step = job.copy(prompt=text, images=[])
                 result = generate(step, provider, model, key, state=state, followup=True)
-            elif provider in ("openai", "flux"):
+            elif provider in ("openai", "flux", "openrouter"):
                 step = job.copy(prompt=text, images=[last], mask=None)  # edit the previous output
                 result = generate(step, provider, model, key)
+                billed.append(result.cost)
             else:
                 raise GenError(f"--then is not supported for {provider}")
             files = write_result(result, path, resize)
@@ -877,15 +960,18 @@ def run(job, output, variants=1, followups=(), followup_outputs=(), resize=None,
         if result.text and not quiet:
             print(f"Model said: {result.text}", file=sys.stderr)
 
+    actual = round(sum(c for c in billed if c), 6) if any(c is not None for c in billed) else None
     for path in written:
         print(f"Saved: {path}")
+    if actual is not None and not quiet:
+        print(f"[imagegen] billed ${actual:.4f}", file=sys.stderr)
     if meta:
         meta_path = os.path.splitext(output)[0] + ".json"
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump({"provider": provider, "model": model, "prompt": job.prompt, "images": job.images,
                        "aspect_ratio": job.aspect_ratio, "size": job.size, "tier": job.tier,
                        "followups": list(followups), "files": written,
-                       "estimated_usd_per_image": cost, "created": time.strftime("%Y-%m-%dT%H:%M:%S")},
+                       "estimated_usd_per_image": cost, "actual_usd": actual, "created": time.strftime("%Y-%m-%dT%H:%M:%S")},
                       f, indent=2)
         print(f"Saved: {meta_path}")
     return ok
@@ -900,13 +986,15 @@ def list_models():
     for provider in PROVIDERS:
         tiers = DEFAULT_MODELS[provider]
         keys = " or ".join(KEY_ENV[provider])
-        print(f"  {provider:8} draft={tiers['draft']}  standard={tiers['standard']}  best={tiers['best']}  [{keys}]")
+        print(f"  {provider:10} draft={tiers['draft']}  standard={tiers['standard']}  best={tiers['best']}  [{keys}]")
     print("\nGemini models (sizes / aspect ratios):")
     for model, (label, sizes, ratios, _) in GEMINI_MODELS.items():
         extreme = "all 14 ratios" if ratios == GEMINI_ALL else "no 1:4/4:1/1:8/8:1"
         print(f"  {model:32} {label:28} {'/'.join(sizes):18} {extreme}")
     print("\nSpecial modes: --svg, --transparent, --upscale -> gemini-nano-banana-3; "
           "--vector -> recraftv4_1_vector; --mask -> openai or flux")
+    print("OpenRouter: --provider openrouter --model <author/model> takes any id from "
+          "https://openrouter.ai/api/v1/images/models (no --svg/--upscale/--mask)")
 
 
 def parse_resize(value):
@@ -928,7 +1016,7 @@ def parse_colors(value):
 
 
 def build_parser():
-    p = argparse.ArgumentParser(description="Generate and edit images with Gemini, OpenAI, FLUX or Recraft.",
+    p = argparse.ArgumentParser(description="Generate and edit images with Gemini, OpenAI, FLUX, Recraft or OpenRouter.",
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     src = p.add_mutually_exclusive_group()
     src.add_argument("--prompt", help="Text prompt")
