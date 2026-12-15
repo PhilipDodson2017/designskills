@@ -245,6 +245,121 @@ class ImagegenRequestTests(unittest.TestCase):
         self.assertEqual([o.role for o in outputs], ["svg", "preview"])
 
 
+class OpenRouterTests(unittest.TestCase):
+    """The openrouter provider: one OPENROUTER_API_KEY, many models via POST /api/v1/images."""
+
+    def setUp(self):
+        self.g = load("imagegen_or", "image-generation/scripts/imagegen.py")
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.env = {"OPENROUTER_API_KEY": "or"}
+
+    def provider(self, env, **job):
+        return self.g.choose_provider(self.g.Job("p", **job), env)
+
+    def test_routing_with_only_an_openrouter_key(self):
+        self.assertEqual(self.provider(self.env), "openrouter")
+        self.assertEqual(self.provider(self.env, transparent=True), "openrouter")
+        self.assertEqual(self.provider(self.env, vector=True), "openrouter")
+        # a direct provider key still wins when both are set
+        self.assertEqual(self.provider({**self.env, "GEMINI_API_KEY": "g"}), "gemini")
+        with self.assertRaisesRegex(self.g.GenError, "GEMINI_API_KEY"):
+            self.provider(self.env, svg=True)
+        with self.assertRaisesRegex(self.g.GenError, "OPENROUTER_API_KEY"):
+            self.provider({}, provider="openrouter")
+
+    def test_openrouter_default_models(self):
+        Job, rm = self.g.Job, self.g.resolve_model
+        self.assertEqual(rm(Job("p"), "openrouter"), "google/gemini-nano-banana-3")
+        self.assertEqual(rm(Job("p", tier="draft"), "openrouter"), "google/gemini-3.1-flash-lite-image")
+        self.assertEqual(rm(Job("p", vector=True), "openrouter"), "recraft/recraft-v4.1-vector")
+        self.assertEqual(rm(Job("p", transparent=True), "openrouter"), "openai/gpt-image-2.5-sunburst")
+        self.assertEqual(rm(Job("p", model="openai/gpt-image-2"), "openrouter"), "openai/gpt-image-2")
+
+    def test_request_body(self):
+        img = os.path.join(self.tmp, "in.png")
+        with open(img, "wb") as f:
+            f.write(b"\x89PNG fake")
+        job = self.g.Job("poster", images=[img], aspect_ratio="4:5", size="2K", colors=["#112233"])
+        url, body = self.g.openrouter_request(job, "google/gemini-nano-banana-3")
+        self.assertEqual(url, "https://openrouter.ai/api/v1/images")
+        self.assertEqual(body["model"], "google/gemini-nano-banana-3")
+        self.assertIn("#112233", body["prompt"])
+        self.assertEqual((body["aspect_ratio"], body["resolution"]), ("4:5", "2K"))
+        self.assertNotIn("n", body)  # single-image providers reject n > 1
+        self.assertNotIn("quality", body)  # gemini has no quality knob
+        ref = body["input_references"][0]
+        self.assertEqual(ref["type"], "image_url")
+        self.assertTrue(ref["image_url"]["url"].startswith("data:image/png;base64,"))
+
+    def test_request_body_special_modes(self):
+        req = self.g.openrouter_request
+        _, body = req(self.g.Job("icon", transparent=True), "openai/gpt-image-2.5-sunburst", n=3)
+        self.assertEqual((body["background"], body["output_format"], body["n"]), ("transparent", "png", 3))
+        self.assertEqual(body["quality"], "high")  # openai models get the tier's quality
+        _, body = req(self.g.Job("p", tier="draft", aspect_ratio="16:9", size="2K"), "openai/gpt-image-2.6-flare")
+        self.assertEqual((body["size"], body["quality"]), ("2560x1440", "low"))  # openai ignores resolution: pixels
+        self.assertNotIn("aspect_ratio", body)  # pixel size + aspect_ratio is a 400
+        _, body = req(self.g.Job("logo", vector=True), "recraft/recraft-v4.1-vector")
+        self.assertEqual(body["output_format"], "svg")
+        for unsupported in ({"svg": True}, {"upscale": True}, {"mask": "m.png"}):
+            with self.assertRaisesRegex(self.g.GenError, "openrouter"):
+                self.g.openrouter_generate(self.g.Job("p", **unsupported), "google/gemini-nano-banana-3", "k")
+
+    def stub(self, reply):
+        self.calls = []
+
+        def fake_http(method, url, headers=None, body=None, **kw):
+            self.calls.append((method, url, headers, body))
+            return reply(method, url, body) if callable(reply) else reply
+        self.g.http = fake_http
+
+    def run_job(self, out, **kw):
+        job_kw = {k: kw.pop(k) for k in list(kw) if k in self.g.Job("").__dict__}
+        return self.g.run(self.g.Job(job_kw.pop("prompt", "p"), **job_kw), out, env=self.env, quiet=True, **kw)
+
+    def test_run_saves_base64_image(self):
+        from PIL import Image
+        png = base64.b64encode(png_bytes((64, 80))).decode()
+        self.stub({"data": [{"b64_json": png, "media_type": "image/png"}], "usage": {"cost": 0.04}})
+        out = os.path.join(self.tmp, "flyer.png")
+        self.assertTrue(self.run_job(out, aspect_ratio="4:5", meta=True))
+        with Image.open(out) as im:
+            self.assertEqual(im.size, (64, 80))
+        with open(os.path.join(self.tmp, "flyer.json")) as f:
+            self.assertEqual(json.load(f)["actual_usd"], 0.04)  # billed cost reported by OpenRouter
+        method, url, headers, body = self.calls[0]
+        self.assertEqual((method, url), ("POST", "https://openrouter.ai/api/v1/images"))
+        self.assertEqual(headers["Authorization"], "Bearer or")
+        self.assertEqual(body["model"], "google/gemini-nano-banana-3")
+
+    def test_run_downloads_url_and_saves_svg(self):
+        svg = b"<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0h1'/></svg>"
+
+        def reply(method, url, body):
+            if method == "POST":
+                return {"data": [{"url": "https://storage.example/x", "media_type": "image/svg+xml"}]}
+            return svg
+        self.stub(reply)
+        self.assertTrue(self.run_job(os.path.join(self.tmp, "logo.svg"), vector=True))
+        with open(os.path.join(self.tmp, "logo.svg"), "rb") as f:
+            self.assertEqual(f.read(), svg)
+
+    def test_then_edits_the_previous_output(self):
+        png = base64.b64encode(png_bytes((32, 32))).decode()
+        self.stub({"data": [{"b64_json": png}]})
+        out = os.path.join(self.tmp, "v1.png")
+        self.assertTrue(self.run_job(out, followups=["warmer background"]))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "v1_2.png")))
+        second = self.calls[1][3]
+        self.assertEqual(second["prompt"], "warmer background")
+        self.assertEqual(len(second["input_references"]), 1)
+
+    def test_error_reply_is_a_failure(self):
+        self.stub({"error": {"message": "moderated"}})
+        self.assertFalse(self.run_job(os.path.join(self.tmp, "x.png")))
+
+
 class ImagegenRunTests(unittest.TestCase):
     """imagegen.run() end to end with the HTTP layer stubbed."""
 

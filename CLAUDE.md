@@ -10,7 +10,7 @@ A collection of AI agent skills for graphic design and UI design. Skills are Mar
 
 - `skills/[skill-name]/SKILL.md` — each skill lives in its own directory under `skills/`
 - `design-context` is the foundational skill — all other skills reference it for brand/style context
-- `image-generation` provides the multi-provider image pipeline (`imagegen.py`: Gemini Nano Banana, OpenAI GPT Image, FLUX, Recraft); `video-generation` provides AI video (`videogen.py`, Gemini Omni)
+- `image-generation` provides the multi-provider image pipeline (`imagegen.py`: Gemini Nano Banana, OpenAI GPT Image, FLUX, Recraft, and any of them via OpenRouter); `video-generation` provides AI video (`videogen.py`, Gemini Omni)
 - `skills/[skill-name]/scripts/` — helper scripts bundled with the skill that uses them (so they ship with `npx skills add`). Skills refer to them as `<skill-name>/scripts/file`, meaning that skill's directory:
   - `image-generation/scripts/imagegen.py` (multi-provider image CLI; `gemini-generate.py` is a compat wrapper), `export-sizes.py` (one master → platform sizes)
   - `video-generation/scripts/videogen.py` (Gemini Omni video CLI)
@@ -48,5 +48,5 @@ Each `SKILL.md` requires:
 - Model IDs live in `imagegen.py` (`KNOWN_MODELS`, `DEFAULT_MODELS`); `evals/static_checks.py` fails if a skill names a model the script doesn't know. When providers ship new models, update the script first, then the skills' reference tables
 - Graphic design skills default to AI image generation (except `infographic` and anything with exact numbers or long copy, which default to code); UI skills generate code
 - The `design-context` skill stores brand parameters that all other skills consume for consistency
-- Generation needs at least one key: `GEMINI_API_KEY` (default; also video), `OPENAI_API_KEY`, `BFL_API_KEY` or `RECRAFT_API_TOKEN`. The scripts use only the standard library; Pillow is optional (resize, contact sheets)
+- Generation needs at least one key: `GEMINI_API_KEY` (default; also video), `OPENAI_API_KEY`, `BFL_API_KEY`, `RECRAFT_API_TOKEN` or `OPENROUTER_API_KEY` (images only, via OpenRouter's Images API; no `--svg`/`--upscale`/`--mask`). The scripts use only the standard library; Pillow is optional (resize, contact sheets)
 - Editable output: `--svg` (layered SVG with `<text>`), `--vector` (Recraft paths), Figma MCP handoff; future Glittr integration planned

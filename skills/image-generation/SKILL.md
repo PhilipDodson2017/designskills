@@ -15,7 +15,7 @@ license: MIT
 
 # Image Generation
 
-The generation pipeline every graphic design skill uses. One script, `imagegen.py`, talks to four providers; your job is to pick the right model for the job, write a precise prompt, explore cheaply, finalize carefully, and **look at every result before delivering it**.
+The generation pipeline every graphic design skill uses. One script, `imagegen.py`, talks to five providers (Gemini, OpenAI, FLUX, Recraft, and OpenRouter, which reaches all of them and more with one key); your job is to pick the right model for the job, write a precise prompt, explore cheaply, finalize carefully, and **look at every result before delivering it**.
 
 Below, `<image-generation>` means this skill's directory (the base directory shown when the skill loads; `skills/image-generation` in a clone). Run the scripts from the user's project so outputs land there.
 
@@ -31,7 +31,10 @@ export GEMINI_API_KEY="..."      # Nano Banana 3 / 2.1 / 2 Lite: the default, an
 export OPENAI_API_KEY="..."      # GPT Image 2.6 Sunburst / Flare (optional)
 export BFL_API_KEY="..."         # FLUX 3.1 (optional)
 export RECRAFT_API_TOKEN="..."   # Recraft V4.1, true vector SVG (optional)
+export OPENROUTER_API_KEY="..."  # OpenRouter: one key for Nano Banana, GPT Image, FLUX, Recraft, Seedream... (optional)
 ```
+
+**OpenRouter.** With only `OPENROUTER_API_KEY` set, `auto` routes everything through OpenRouter's Images API, with the same tier defaults as Gemini (`google/gemini-nano-banana-3` best, `-2.1` standard, `google/gemini-3.1-flash-lite-image` draft). Pick any other image model with `--model <author/model>` (for example `openai/gpt-image-2.6-sunburst` or `bytedance-seed/seedream-5-5`; full list at `https://openrouter.ai/api/v1/images/models`). `--transparent` and `--vector` work (GPT Image 2.5 and Recraft V4.1 Vector by default); `--svg`, `--upscale` and `--mask` need the direct Gemini, OpenAI or FLUX keys. Direct keys win over OpenRouter when both are set. OpenRouter reports the billed cost, which the script prints and stores in `--meta` as `actual_usd`.
 
 `--provider auto` (the default) picks a provider from the job and the keys that are set. Check what's available with `python <image-generation>/scripts/imagegen.py --list-models`.
 
@@ -56,6 +59,7 @@ Read `.agents/design-context.md` if it exists and pull the hex colors, style arc
 | Sticker, icon, cut-out product, anything over other content | Nano Banana 3 or GPT Image 2.5 | `--transparent` |
 | Print or hero resolution from a picked draft | Nano Banana 3 upscale | `--upscale --image pick.png --size 4K` |
 | Real-world subjects (a landmark, today's weather, a current product) | Nano Banana 3 with web search | `--search` |
+| Only an OpenRouter key | Same models through OpenRouter | `--provider openrouter --model <author/model>` |
 | Exploring 4-8 directions cheaply | Draft tier (Nano Banana 2 Lite, FLUX fast, Recraft Flash) | `--tier draft --variants 4` |
 
 Rules that override the table:
